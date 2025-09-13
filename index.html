@@ -1,0 +1,487 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>🍰 Nana_Receitas – Painel (CRUD Ativado)</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    .card{border:1px solid #e2e8f0;border-radius:14px;background:#fff;box-shadow:0 1px 2px rgba(0,0,0,.05)}
+    .badge{border-radius:9999px;padding:2px 8px;font-size:12px;font-weight:600;display:inline-block}
+    .badge-blue{background:#dbeafe;color:#1e40af}
+    .badge-green{background:#dcfce7;color:#166534}
+    .badge-amber{background:#fef3c7;color:#92400e}
+    .badge-slate{background:#e2e8f0;color:#334155}
+    .btn{display:inline-flex;align-items:center;gap:.5rem;border:1px solid #cbd5e1;border-radius:10px;padding:.45rem .8rem;background:#fff}
+    .btn:hover{background:#f8fafc}
+    .btn-primary{background:#2563eb;color:#fff;border-color:#1d4ed8}
+    .btn-danger{background:#ef4444;color:#fff;border-color:#dc2626}
+    .tab{cursor:pointer}
+    table{border-collapse:collapse}
+    th,td{border:1px solid #e2e8f0}
+    input,select{outline:none}
+    .input{border:1px solid #cbd5e1;border-radius:10px;padding:.45rem .6rem}
+    .grid-form{display:grid;gap:.5rem}
+  </style>
+  <script>
+    const API_URL = 'https://script.google.com/macros/s/AKfycbwGuIZ5APOjlar1sZdzpCtyi16GLdNHgDf4by629magVGTCv6fvMhDrtaH_x-3BQjWM/exec';
+
+    // JSONP helper (padrão do kit)
+    function jsonp(url, timeout=20000){
+      return new Promise((resolve, reject)=>{
+        const cbName = '__cb_' + Math.random().toString(36).slice(2);
+        const s = document.createElement('script');
+        let done = false;
+        const clear = ()=>{ if (done) return; done = true; delete window[cbName]; s.remove(); };
+        const timer = setTimeout(()=>{ clear(); reject(new Error('timeout')); }, timeout);
+        window[cbName] = (data)=>{ clearTimeout(timer); clear(); resolve(data); };
+        s.src = url + (url.includes('?') ? '&' : '?') + 'callback=' + cbName + '&_=' + Date.now();
+        s.onerror = ()=>{ clearTimeout(timer); clear(); reject(new Error('network error')); };
+        document.body.appendChild(s);
+      });
+    }
+
+    function apiAction(entity, action, payload){
+      payload = Object.assign({}, payload || {}, { entity });
+      const u = API_URL + (API_URL.includes('?')?'&':'?') + 'action=' + encodeURIComponent(action) + '&payload=' + encodeURIComponent(JSON.stringify(payload));
+      return jsonp(u);
+    }
+
+    function money(n){
+      if (n === null || n === undefined || isNaN(n)) n = 0;
+      return n.toLocaleString('pt-BR', { style:'currency', currency:'BRL' });
+    }
+    function pct(p){
+      if (!isFinite(p)) p = 0;
+      return (p*100).toFixed(0) + '%';
+    }
+    function toast(msg, type='ok'){
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'fixed top-4 right-4 z-50 px-3 py-2 rounded text-sm shadow ' + (type==='ok'?'bg-emerald-500 text-white':'bg-red-500 text-white');
+      el.classList.remove('hidden');
+      setTimeout(()=> el.classList.add('hidden'), 2500);
+    }
+
+    // Navegação simples
+    function showTab(id){
+      document.querySelectorAll('main > section[id^="tab-"]').forEach(s=>s.classList.add('hidden'));
+      document.getElementById(id)?.classList.remove('hidden');
+      const sel = document.getElementById('tabSel');
+      if (sel && sel.value !== id) sel.value = id;
+    }
+    function setLoading(on){
+      document.getElementById('loading').classList.toggle('hidden', !on);
+    }
+
+    // Estado global simples
+    const state = {
+      ingredientes: [],
+      receitas: [],
+      receitaitens: [],
+      cardapio: []
+    };
+
+    // Renderizações
+    function renderIngredientes(){
+      const tb = document.getElementById('tbodyIngredientes');
+      tb.innerHTML = '';
+      const list = state.ingredientes;
+      if (!list || !list.length){
+        tb.innerHTML = '<tr><td class="p-3 text-slate-500" colspan="6">Sem ingredientes</td></tr>';
+        return;
+      }
+      list.forEach(row=>{
+        const tr = document.createElement('tr');
+        tr.className = 'odd:bg-white even:bg-slate-50';
+        tr.innerHTML = '<td class="p-2">'+ (row.nome||'') +'</td>' +
+                       '<td class="p-2">'+ (row.unidade||'') +'</td>' +
+                       '<td class="p-2 text-right">'+ money(Number(row.custo_un||0)) +'</td>' +
+                       '<td class="p-2">'+ (row.fornecedor||'') +'</td>' +
+                       '<td class="p-2 text-xs text-slate-500">'+ (row.id||'') +'</td>' +
+                       '<td class="p-2"><div class="flex gap-2"><button class="btn" onclick="onEditIngrediente(\''+row.id+'\')">Editar</button><button class="btn btn-danger" onclick="onDeleteIngrediente(\''+row.id+'\')">Excluir</button></div></td>';
+        tb.appendChild(tr);
+      });
+    }
+
+    function renderReceitas(){
+      const tb = document.getElementById('tbodyReceitas');
+      tb.innerHTML = '';
+      const receitas = state.receitas, itens = state.receitaitens, ingredientes = state.ingredientes;
+      if (!receitas || !receitas.length){
+        tb.innerHTML = '<tr><td class="p-3 text-slate-500" colspan="6">Sem receitas</td></tr>';
+        return;
+      }
+      const ingMap = {}; (ingredientes||[]).forEach(i=> ingMap[String(i.id)] = i);
+      const itensByReceita = {}; (itens||[]).forEach(it=>{
+        const rid = String(it.receita_id||'');
+        if (!itensByReceita[rid]) itensByReceita[rid] = [];
+        itensByReceita[rid].push(it);
+      });
+      receitas.forEach(r=>{
+        const rid = String(r.id||'');
+        const its = itensByReceita[rid] || [];
+        const qnt = its.map(it=>{
+          const ing = ingMap[String(it.ingrediente_id||'')];
+          return (ing ? ing.nome : '—') + ' (' + (it.qtd||'') + ' ' + (it.unidade||'') + ')';
+        }).join(', ');
+        const tr = document.createElement('tr');
+        tr.className = 'odd:bg-white even:bg-slate-50';
+        tr.innerHTML = '<td class="p-2">'+ (r.nome||'') +'</td>' +
+                       '<td class="p-2">'+ (r.rendimento||'') +'</td>' +
+                       '<td class="p-2 text-right">'+ (r.tempo_min||'') +' min</td>' +
+                       '<td class="p-2 text-right">'+ money(Number(r.mao_obra||0)) +'</td>' +
+                       '<td class="p-2">'+ (qnt || '—') +'</td>' +
+                       '<td class="p-2 text-xs text-slate-500">'+ (r.id||'') +'</td>' +
+                       '<td class="p-2"><div class="flex gap-2"><button class="btn" onclick="onEditReceita(\''+r.id+'\')">Editar</button><button class="btn btn-danger" onclick="onDeleteReceita(\''+r.id+'\')">Excluir</button></div></td>';
+        tb.appendChild(tr);
+      });
+    }
+
+    function renderCardapio(list){
+      const tb = document.getElementById('tbodyCardapio');
+      tb.innerHTML = '';
+      const arr = list || [];
+      if (!arr.length){
+        tb.innerHTML = '<tr><td class="p-3 text-slate-500" colspan="9">Sem itens de cardápio</td></tr>';
+        return;
+      }
+      arr.forEach(row=>{
+        const tr = document.createElement('tr');
+        tr.className = 'odd:bg-white even:bg-slate-50';
+        tr.innerHTML = '<td class="p-2">'+ (row.receita_nome||'') +'</td>' +
+                       '<td class="p-2 text-right">'+ money(Number(row.custo_receita_base||0)) +'</td>' +
+                       '<td class="p-2 text-right">'+ money(Number(row.taxas||0)) +'</td>' +
+                       '<td class="p-2 text-right">'+ money(Number(row.despesas_fixas||0)) +'</td>' +
+                       '<td class="p-2 text-right font-semibold">'+ money(Number(row.custo_total||0)) +'</td>' +
+                       '<td class="p-2 text-right">'+ money(Number(row.preco_venda||0)) +'</td>' +
+                       '<td class="p-2 text-right">'+ money(Number(row.lucro||0)) +'</td>' +
+                       '<td class="p-2 text-right">'+ pct(Number(row.margem||0)) +'</td>' +
+                       '<td class="p-2 text-xs text-slate-500">'+ (row.id||'') +'</td>';
+        tb.appendChild(tr);
+      });
+    }
+
+    function renderKPIs(top){
+      const ul = document.getElementById('kpiTop');
+      ul.innerHTML = '';
+      if (!top || !top.length){
+        ul.innerHTML = '<li class="text-slate-500">Sem dados</li>';
+        return;
+      }
+      top.forEach(x=>{
+        const li = document.createElement('li');
+        li.textContent = (x.receita_nome||'Produto') + ' — ' + pct(Number(x.margem||0));
+        ul.appendChild(li);
+      });
+    }
+
+    async function carregar(){
+      setLoading(true);
+      try{
+        const j = await jsonp(API_URL);
+        document.getElementById('apiInfo').textContent = API_URL;
+        if (!j || !j.ok){
+          document.getElementById('erro').classList.remove('hidden');
+          document.getElementById('erroMsg').textContent = JSON.stringify(j);
+          return;
+        }
+        const d = j.data || {};
+        const s = j.summary || {};
+        state.ingredientes = d.ingredientes||[];
+        state.receitas = d.receitas||[];
+        state.receitaitens = d.receitaitens||[];
+        state.cardapio = d.cardapio||[];
+        renderIngredientes();
+        renderReceitas();
+        renderCardapio((s.cardapio_precificacao)||[]);
+        renderKPIs((s.top5_margem)||[]);
+
+        // Popular selects (para Cardápio)
+        const selReceita = document.getElementById('formCardapio_receita');
+        selReceita.innerHTML = '<option value="">Selecione uma receita...</option>' + state.receitas.map(r=>'<option value="'+(r.id||'')+'">'+(r.nome||'')+'</option>').join('');
+      } catch(e){
+        document.getElementById('erro').classList.remove('hidden');
+        document.getElementById('erroMsg').textContent = String(e);
+      } finally {
+        setLoading(false);
+      }
+    }
+
+    // Handlers CRUD – Ingredientes
+    async function onAddIngrediente(){
+      const nome = document.getElementById('ing_nome').value.trim();
+      const unidade = document.getElementById('ing_unidade').value.trim();
+      const custo_un = document.getElementById('ing_custo').value.trim();
+      const fornecedor = document.getElementById('ing_fornecedor').value.trim();
+      if (!nome || !unidade){ toast('Preencha nome e unidade', 'err'); return; }
+      try{
+        const r = await apiAction('ingredientes','add',{ nome, unidade, custo_un, fornecedor });
+        if (!r.ok) throw new Error(r.error||'Erro add');
+        toast('Ingrediente adicionado!');
+        carregar();
+        // limpar
+        document.getElementById('ing_nome').value='';
+        document.getElementById('ing_unidade').value='';
+        document.getElementById('ing_custo').value='';
+        document.getElementById('ing_fornecedor').value='';
+      }catch(e){ toast(String(e), 'err'); }
+    }
+    async function onEditIngrediente(id){
+      const item = state.ingredientes.find(x=> String(x.id)===String(id));
+      if (!item){ toast('Item não encontrado','err'); return; }
+      const nome = prompt('Nome:', item.nome||''); if (nome===null) return;
+      const unidade = prompt('Unidade (kg,g,L,ml,un):', item.unidade||''); if (unidade===null) return;
+      const custo_un = prompt('Custo por unidade (R$):', item.custo_un||''); if (custo_un===null) return;
+      const fornecedor = prompt('Fornecedor:', item.fornecedor||''); if (fornecedor===null) return;
+      try{
+        const r = await apiAction('ingredientes','update',{ id, nome, unidade, custo_un, fornecedor });
+        if (!r.ok) throw new Error(r.error||'Erro update');
+        toast('Ingrediente atualizado!');
+        carregar();
+      }catch(e){ toast(String(e), 'err'); }
+    }
+    async function onDeleteIngrediente(id){
+      if (!confirm('Excluir ingrediente?')) return;
+      try{
+        const r = await apiAction('ingredientes','delete',{ id });
+        if (!r.ok) throw new Error(r.error||'Erro delete');
+        toast('Ingrediente excluído');
+        carregar();
+      }catch(e){ toast(String(e), 'err'); }
+    }
+
+    // Handlers CRUD – Receitas (metadados da receita)
+    async function onAddReceita(){
+      const nome = document.getElementById('rec_nome').value.trim();
+      const rendimento = document.getElementById('rec_rendimento').value.trim();
+      const tempo_min = document.getElementById('rec_tempo').value.trim();
+      const mao_obra = document.getElementById('rec_mao').value.trim();
+      if (!nome){ toast('Preencha o nome da receita', 'err'); return; }
+      try{
+        const r = await apiAction('receitas','add',{ nome, rendimento, tempo_min, mao_obra });
+        if (!r.ok) throw new Error(r.error||'Erro add');
+        toast('Receita adicionada!');
+        carregar();
+        document.getElementById('rec_nome').value='';
+        document.getElementById('rec_rendimento').value='';
+        document.getElementById('rec_tempo').value='';
+        document.getElementById('rec_mao').value='';
+      }catch(e){ toast(String(e), 'err'); }
+    }
+    async function onEditReceita(id){
+      const r = state.receitas.find(x=> String(x.id)===String(id));
+      if (!r){ toast('Receita não encontrada','err'); return; }
+      const nome = prompt('Nome:', r.nome||''); if (nome===null) return;
+      const rendimento = prompt('Rendimento:', r.rendimento||''); if (rendimento===null) return;
+      const tempo_min = prompt('Tempo (min):', r.tempo_min||''); if (tempo_min===null) return;
+      const mao_obra = prompt('Mão de obra (R$):', r.mao_obra||''); if (mao_obra===null) return;
+      try{
+        const res = await apiAction('receitas','update',{ id, nome, rendimento, tempo_min, mao_obra });
+        if (!res.ok) throw new Error(res.error||'Erro update');
+        toast('Receita atualizada!'); carregar();
+      }catch(e){ toast(String(e), 'err'); }
+    }
+    async function onDeleteReceita(id){
+      if (!confirm('Excluir receita?')) return;
+      try{
+        const res = await apiAction('receitas','delete',{ id });
+        if (!res.ok) throw new Error(res.error||'Erro delete');
+        toast('Receita excluída'); carregar();
+      }catch(e){ toast(String(e), 'err'); }
+    }
+
+    // Handlers CRUD – Cardápio
+    async function onAddCardapio(){
+      const receita_id = document.getElementById('formCardapio_receita').value;
+      const preco_venda = document.getElementById('formCardapio_preco').value.trim();
+      const taxas = document.getElementById('formCardapio_taxas').value.trim();
+      const despesas_fixas = document.getElementById('formCardapio_fixas').value.trim();
+      if (!receita_id){ toast('Selecione uma receita', 'err'); return; }
+      if (!preco_venda){ toast('Informe o preço de venda', 'err'); return; }
+      try{
+        const r = await apiAction('cardapio','add',{ receita_id, preco_venda, taxas, despesas_fixas });
+        if (!r.ok) throw new Error(r.error||'Erro add');
+        toast('Item de cardápio adicionado!'); carregar();
+        document.getElementById('formCardapio_preco').value='';
+        document.getElementById('formCardapio_taxas').value='';
+        document.getElementById('formCardapio_fixas').value='';
+      }catch(e){ toast(String(e), 'err'); }
+    }
+
+    // Inicialização
+    document.addEventListener('DOMContentLoaded', ()=>{
+      document.querySelectorAll('.tab').forEach(btn=>btn.addEventListener('click', ()=> showTab(btn.dataset.tab)));
+      document.getElementById('tabSel')?.addEventListener('change', (e)=> showTab(e.target.value));
+      showTab('tab-ingredientes');
+      carregar();
+    });
+  </script>
+</head>
+<body class="bg-slate-50 text-slate-800">
+  <div id="toast" class="hidden"></div>
+  <header class="p-4 bg-white shadow flex items-center justify-between">
+    <div class="flex items-center gap-3">
+      <div class="text-2xl">🍰</div>
+      <h1 class="text-lg md:text-xl font-bold">Nana_Receitas – Painel</h1>
+      <span class="badge badge-slate">CRUD • v1</span>
+    </div>
+    <nav class="hidden md:flex items-center gap-2 text-sm">
+      <button class="tab btn" data-tab="tab-ingredientes">Ingredientes</button>
+      <button class="tab btn" data-tab="tab-receitas">Receitas</button>
+      <button class="tab btn" data-tab="tab-cardapio">Cardápio</button>
+      <button class="tab btn" data-tab="tab-relatorios">Relatórios</button>
+    </nav>
+  </header>
+
+  <main class="p-4 space-y-6">
+    <section class="card p-4">
+      <div class="flex items-start md:items-center justify-between gap-4">
+        <div>
+          <h2 class="font-semibold text-lg">Padrão do Kit</h2>
+          <p class="text-sm text-slate-600">Este painel usa JSONP e os endpoints <code>?action=add|update|delete</code>. Os IDs e created_at são gerados pelo Apps Script.</p>
+        </div>
+        <div class="text-xs text-slate-500">API_URL: <b id="apiInfo">https://script.google.com/macros/s/AKfycbwGuIZ5APOjlar1sZdzpCtyi16GLdNHgDf4by629magVGTCv6fvMhDrtaH_x-3BQjWM/exec</b></div>
+      </div>
+      <div id="loading" class="mt-3 text-sm text-slate-600">Carregando dados...</div>
+      <div id="erro" class="mt-3 hidden">
+        <div class="text-red-700 text-sm font-semibold">Falha ao carregar</div>
+        <pre id="erroMsg" class="bg-red-50 p-2 rounded text-xs"></pre>
+      </div>
+
+      <div class="md:hidden mt-3">
+        <label class="text-sm font-medium">Navegação</label>
+        <select id="tabSel" class="input w-full">
+          <option value="tab-ingredientes">Ingredientes</option>
+          <option value="tab-receitas">Receitas</option>
+          <option value="tab-cardapio">Cardápio</option>
+          <option value="tab-relatorios">Relatórios</option>
+        </select>
+      </div>
+    </section>
+
+    <!-- INGREDIENTES -->
+    <section id="tab-ingredientes" class="card p-4 space-y-4">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold">Ingredientes</h2>
+        <span class="badge badge-blue">Base de custo</span>
+      </div>
+
+      <div class="grid md:grid-cols-6 gap-2 grid-form">
+        <input id="ing_nome" class="input md:col-span-2" placeholder="Nome do ingrediente" />
+        <input id="ing_unidade" class="input" placeholder="Unidade (kg, g, L, ml, un)" />
+        <input id="ing_custo" class="input" placeholder="Custo por unidade (R$)" inputmode="decimal" />
+        <input id="ing_fornecedor" class="input" placeholder="Fornecedor (opcional)" />
+        <button class="btn btn-primary md:col-span-1" onclick="onAddIngrediente()">Adicionar</button>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="min-w-full text-sm rounded-lg overflow-hidden">
+          <thead class="bg-slate-100">
+            <tr>
+              <th class="text-left p-2">Ingrediente</th>
+              <th class="text-left p-2">Unidade</th>
+              <th class="text-right p-2">Custo/Unid</th>
+              <th class="text-left p-2">Fornecedor</th>
+              <th class="text-left p-2">ID</th>
+              <th class="text-left p-2">Ações</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyIngredientes">
+            <tr><td class="p-3 text-slate-500" colspan="6">Carregando...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- RECEITAS -->
+    <section id="tab-receitas" class="card p-4 space-y-4 hidden">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold">Receitas</h2>
+        <span class="badge badge-green">Metadados + Itens (próximo passo)</span>
+      </div>
+
+      <div class="grid md:grid-cols-6 gap-2 grid-form">
+        <input id="rec_nome" class="input md:col-span-2" placeholder="Nome da receita" />
+        <input id="rec_rendimento" class="input" placeholder="Rendimento (ex.: 1 bolo / 12 fatias)" />
+        <input id="rec_tempo" class="input" placeholder="Tempo de preparo (min)" inputmode="numeric" />
+        <input id="rec_mao" class="input" placeholder="Mão de obra (R$)" inputmode="decimal" />
+        <button class="btn btn-primary md:col-span-1" onclick="onAddReceita()">Salvar Receita</button>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="min-w-full text-sm rounded-lg overflow-hidden">
+          <thead class="bg-slate-100">
+            <tr>
+              <th class="text-left p-2">Receita</th>
+              <th class="text-left p-2">Rendimento</th>
+              <th class="text-right p-2">Tempo</th>
+              <th class="text-right p-2">Mão de obra</th>
+              <th class="text-left p-2">Ingredientes (qtd)</th>
+              <th class="text-left p-2">ID</th>
+              <th class="text-left p-2">Ações</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyReceitas">
+            <tr><td class="p-3 text-slate-500" colspan="7">Carregando...</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="text-xs text-slate-500">Observação: a gestão dos <b>itens da receita</b> (aba ReceitaItens) será adicionada em seguida: adicionar ingrediente + qtd/unidade por receita.</p>
+    </section>
+
+    <!-- CARDÁPIO -->
+    <section id="tab-cardapio" class="card p-4 space-y-4 hidden">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold">Cardápio & Precificação</h2>
+        <span class="badge badge-amber">Preço, Custo, Lucro</span>
+      </div>
+
+      <div class="grid md:grid-cols-6 gap-2 grid-form">
+        <select id="formCardapio_receita" class="input md:col-span-2">
+          <option>Carregando receitas...</option>
+        </select>
+        <input id="formCardapio_preco" class="input" placeholder="Preço de venda (R$)" inputmode="decimal" />
+        <input id="formCardapio_taxas" class="input" placeholder="Impostos/Taxas (R$ ou %)" />
+        <input id="formCardapio_fixas" class="input" placeholder="Despesas fixas (R$)" inputmode="decimal" />
+        <button class="btn btn-primary md:col-span-1" onclick="onAddCardapio()">Aplicar</button>
+      </div>
+
+      <div class="overflow-x-auto">
+        <table class="min-w-full text-sm rounded-lg overflow-hidden">
+          <thead class="bg-slate-100">
+            <tr>
+              <th class="text-left p-2">Produto</th>
+              <th class="text-right p-2">Custo Base</th>
+              <th class="text-right p-2">Taxas</th>
+              <th class="text-right p-2">Fixas</th>
+              <th class="text-right p-2">Custo Total</th>
+              <th class="text-right p-2">Preço</th>
+              <th class="text-right p-2">Lucro</th>
+              <th class="text-right p-2">Margem</th>
+              <th class="text-left p-2">ID</th>
+            </tr>
+          </thead>
+          <tbody id="tbodyCardapio">
+            <tr><td class="p-3 text-slate-500" colspan="9">Carregando...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- RELATÓRIOS -->
+    <section id="tab-relatorios" class="card p-4 space-y-4 hidden">
+      <div class="flex items-center justify-between">
+        <h2 class="font-semibold">Relatórios</h2>
+        <span class="badge badge-slate">KPIs</span>
+      </div>
+      <div>
+        <div class="font-semibold mb-1">TOP 5 por Margem</div>
+        <ul class="list-disc pl-5 text-sm space-y-1" id="kpiTop">
+          <li class="text-slate-500">Carregando...</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
