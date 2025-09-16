@@ -22,6 +22,8 @@
     input,select{outline:none}
     .input{border:1px solid #cbd5e1;border-radius:10px;padding:.45rem .6rem}
     .grid-form{display:grid;gap:.5rem}
+    .row-click{cursor:pointer}
+    .row-selected{background:#eff6ff !important}
   </style>
   <script>
     const API_URL = 'https://script.google.com/macros/s/AKfycbwGuIZ5APOjlar1sZdzpCtyi16GLdNHgDf4by629magVGTCv6fvMhDrtaH_x-3BQjWM/exec';
@@ -71,7 +73,8 @@
       if (sel && sel.value !== id) sel.value = id;
     }
     function setLoading(on){
-      document.getElementById('loading').classList.toggle('hidden', !on);
+      const el = document.getElementById('loading');
+      if (el) el.classList.toggle('hidden', !on);
     }
 
     // Estado global simples
@@ -79,10 +82,11 @@
       ingredientes: [],
       receitas: [],
       receitaitens: [],
-      cardapio: []
+      cardapio: [],
+      selectedReceitaId: ''  // receita selecionada para mostrar ingredientes
     };
 
-    // Renderizações
+    // ----------- Renders -----------
     function renderIngredientes(){
       const tb = document.getElementById('tbodyIngredientes');
       tb.innerHTML = '';
@@ -109,7 +113,9 @@
       tb.innerHTML = '';
       const receitas = state.receitas, itens = state.receitaitens, ingredientes = state.ingredientes;
       if (!receitas || !receitas.length){
-        tb.innerHTML = '<tr><td class="p-3 text-slate-500" colspan="6">Sem receitas</td></tr>';
+        tb.innerHTML = '<tr><td class="p-3 text-slate-500" colspan="7">Sem receitas</td></tr>';
+        // também limpa painel de itens
+        renderReceitaItensPanel();
         return;
       }
       const ingMap = {}; (ingredientes||[]).forEach(i=> ingMap[String(i.id)] = i);
@@ -118,6 +124,10 @@
         if (!itensByReceita[rid]) itensByReceita[rid] = [];
         itensByReceita[rid].push(it);
       });
+
+      // Se não houver selecionada, seleciona a primeira
+      if (!state.selectedReceitaId) state.selectedReceitaId = String(receitas[0].id||'');
+
       receitas.forEach(r=>{
         const rid = String(r.id||'');
         const its = itensByReceita[rid] || [];
@@ -126,7 +136,8 @@
           return (ing ? ing.nome : '—') + ' (' + (it.qtd||'') + ' ' + (it.unidade||'') + ')';
         }).join(', ');
         const tr = document.createElement('tr');
-        tr.className = 'odd:bg-white even:bg-slate-50';
+        tr.className = 'row-click odd:bg-white even:bg-slate-50' + (state.selectedReceitaId===rid ? ' row-selected' : '');
+        tr.onclick = ()=> { state.selectedReceitaId = rid; highlightSelected(tb, rid); renderReceitaItensPanel(); };
         tr.innerHTML = '<td class="p-2">'+ (r.nome||'') +'</td>' +
                        '<td class="p-2">'+ (r.rendimento||'') +'</td>' +
                        '<td class="p-2 text-right">'+ (r.tempo_min||'') +' min</td>' +
@@ -135,6 +146,49 @@
                        '<td class="p-2 text-xs text-slate-500">'+ (r.id||'') +'</td>' +
                        '<td class="p-2"><div class="flex gap-2"><button class="btn" onclick="onEditReceita(\''+r.id+'\')">Editar</button><button class="btn btn-danger" onclick="onDeleteReceita(\''+r.id+'\')">Excluir</button></div></td>';
         tb.appendChild(tr);
+      });
+
+      // Renderiza painel da receita selecionada
+      renderReceitaItensPanel();
+    }
+
+    function highlightSelected(tbody, rid){
+      [...tbody.querySelectorAll('tr')].forEach(tr=> tr.classList.remove('row-selected'));
+      const rows = [...tbody.querySelectorAll('tr')].filter(tr => tr.onclick && String(tr.onclick).includes(rid));
+      // fallback: aplica pela ordem (não crítico)
+      if (rows.length) rows[0].classList.add('row-selected');
+    }
+
+    function renderReceitaItensPanel(){
+      const wrap = document.getElementById('receitaItensPanel');
+      const titulo = document.getElementById('receitaItensTitulo');
+      const lista = document.getElementById('receitaItensLista');
+      if (!wrap || !titulo || !lista) return;
+
+      const rid = state.selectedReceitaId;
+      const receita = state.receitas.find(r => String(r.id)===String(rid));
+      lista.innerHTML = '';
+      if (!receita){
+        wrap.classList.add('hidden');
+        return;
+      }
+
+      wrap.classList.remove('hidden');
+      titulo.textContent = receita.nome || 'Receita';
+
+      const itens = state.receitaitens.filter(it => String(it.receita_id)===String(rid));
+      if (!itens.length){
+        lista.innerHTML = '<li class="text-slate-500">Sem ingredientes cadastrados para esta receita.</li>';
+        return;
+      }
+      const ingMap = {}; (state.ingredientes||[]).forEach(i=> ingMap[String(i.id)] = i);
+      itens.forEach(it=>{
+        const ing = ingMap[String(it.ingrediente_id||'')];
+        const nome = ing ? ing.nome : '(ingrediente removido)';
+        const li = document.createElement('li');
+        li.className = 'flex justify-between border-b py-1';
+        li.innerHTML = '<span>'+ nome +'</span><span class="text-slate-600">'+ (it.qtd||'') +' '+ (it.unidade||'') +'</span>';
+        lista.appendChild(li);
       });
     }
 
@@ -176,11 +230,11 @@
       });
     }
 
+    // ----------- Carregamento -----------
     async function carregar(){
       setLoading(true);
       try{
         const j = await jsonp(API_URL);
-        document.getElementById('apiInfo').textContent = API_URL;
         if (!j || !j.ok){
           document.getElementById('erro').classList.remove('hidden');
           document.getElementById('erroMsg').textContent = JSON.stringify(j);
@@ -199,7 +253,9 @@
 
         // Popular selects (para Cardápio)
         const selReceita = document.getElementById('formCardapio_receita');
-        selReceita.innerHTML = '<option value="">Selecione uma receita...</option>' + state.receitas.map(r=>'<option value="'+(r.id||'')+'">'+(r.nome||'')+'</option>').join('');
+        if (selReceita){
+          selReceita.innerHTML = '<option value="">Selecione uma receita...</option>' + state.receitas.map(r=>'<option value="'+(r.id||'')+'">'+(r.nome||'')+'</option>').join('');
+        }
       } catch(e){
         document.getElementById('erro').classList.remove('hidden');
         document.getElementById('erroMsg').textContent = String(e);
@@ -208,7 +264,7 @@
       }
     }
 
-    // Handlers CRUD – Ingredientes
+    // ----------- CRUD – Ingredientes -----------
     async function onAddIngrediente(){
       const nome = document.getElementById('ing_nome').value.trim();
       const unidade = document.getElementById('ing_unidade').value.trim();
@@ -220,7 +276,6 @@
         if (!r.ok) throw new Error(r.error||'Erro add');
         toast('Ingrediente adicionado!');
         carregar();
-        // limpar
         document.getElementById('ing_nome').value='';
         document.getElementById('ing_unidade').value='';
         document.getElementById('ing_custo').value='';
@@ -251,7 +306,7 @@
       }catch(e){ toast(String(e), 'err'); }
     }
 
-    // Handlers CRUD – Receitas (metadados da receita)
+    // ----------- CRUD – Receitas (metadados) -----------
     async function onAddReceita(){
       const nome = document.getElementById('rec_nome').value.trim();
       const rendimento = document.getElementById('rec_rendimento').value.trim();
@@ -271,7 +326,7 @@
     }
     async function onEditReceita(id){
       const r = state.receitas.find(x=> String(x.id)===String(id));
-      if (!r){ toast('Receita não encontrada','err'); return; }
+      if (!r){ toast('Receita não encontrado','err'); return; }
       const nome = prompt('Nome:', r.nome||''); if (nome===null) return;
       const rendimento = prompt('Rendimento:', r.rendimento||''); if (rendimento===null) return;
       const tempo_min = prompt('Tempo (min):', r.tempo_min||''); if (tempo_min===null) return;
@@ -291,7 +346,7 @@
       }catch(e){ toast(String(e), 'err'); }
     }
 
-    // Handlers CRUD – Cardápio
+    // ----------- CRUD – Cardápio -----------
     async function onAddCardapio(){
       const receita_id = document.getElementById('formCardapio_receita').value;
       const preco_venda = document.getElementById('formCardapio_preco').value.trim();
@@ -320,6 +375,7 @@
 </head>
 <body class="bg-slate-50 text-slate-800">
   <div id="toast" class="hidden"></div>
+
   <header class="p-4 bg-white shadow flex items-center justify-between">
     <div class="flex items-center gap-3">
       <div class="text-2xl">🍰</div>
@@ -335,29 +391,15 @@
   </header>
 
   <main class="p-4 space-y-6">
-    <section class="card p-4">
-      <div class="flex items-start md:items-center justify-between gap-4">
-        <div>
-          <h2 class="font-semibold text-lg">Padrão do Kit</h2>
-          <p class="text-sm text-slate-600">Este painel usa JSONP e os endpoints <code>?action=add|update|delete</code>. Os IDs e created_at são gerados pelo Apps Script.</p>
-        </div>
-        <div class="text-xs text-slate-500">API_URL: <b id="apiInfo">https://script.google.com/macros/s/AKfycbwGuIZ5APOjlar1sZdzpCtyi16GLdNHgDf4by629magVGTCv6fvMhDrtaH_x-3BQjWM/exec</b></div>
-      </div>
-      <div id="loading" class="mt-3 text-sm text-slate-600">Carregando dados...</div>
-      <div id="erro" class="mt-3 hidden">
-        <div class="text-red-700 text-sm font-semibold">Falha ao carregar</div>
-        <pre id="erroMsg" class="bg-red-50 p-2 rounded text-xs"></pre>
-      </div>
+    <!-- Removido o bloco "Padrão do Kit / API_URL visível" conforme solicitado -->
 
-      <div class="md:hidden mt-3">
-        <label class="text-sm font-medium">Navegação</label>
-        <select id="tabSel" class="input w-full">
-          <option value="tab-ingredientes">Ingredientes</option>
-          <option value="tab-receitas">Receitas</option>
-          <option value="tab-cardapio">Cardápio</option>
-          <option value="tab-relatorios">Relatórios</option>
-        </select>
-      </div>
+    <!-- Mensagens globais -->
+    <section id="loading" class="card p-4 hidden">
+      <div class="text-sm text-slate-600">Carregando dados...</div>
+    </section>
+    <section id="erro" class="card p-4 hidden">
+      <div class="text-red-700 text-sm font-semibold">Falha ao carregar</div>
+      <pre id="erroMsg" class="bg-red-50 p-2 rounded text-xs"></pre>
     </section>
 
     <!-- INGREDIENTES -->
@@ -398,7 +440,7 @@
     <section id="tab-receitas" class="card p-4 space-y-4 hidden">
       <div class="flex items-center justify-between">
         <h2 class="font-semibold">Receitas</h2>
-        <span class="badge badge-green">Metadados + Itens (próximo passo)</span>
+        <span class="badge badge-green">Metadados + Itens</span>
       </div>
 
       <div class="grid md:grid-cols-6 gap-2 grid-form">
@@ -427,7 +469,15 @@
           </tbody>
         </table>
       </div>
-      <p class="text-xs text-slate-500">Observação: a gestão dos <b>itens da receita</b> (aba ReceitaItens) será adicionada em seguida: adicionar ingrediente + qtd/unidade por receita.</p>
+
+      <!-- Painel de ingredientes da receita selecionada -->
+      <div id="receitaItensPanel" class="mt-3 p-3 rounded-xl border bg-white hidden">
+        <div class="flex items-center justify-between mb-2">
+          <div class="font-semibold">Ingredientes da receita: <span id="receitaItensTitulo">—</span></div>
+          <span class="badge badge-slate">Somente visualização</span>
+        </div>
+        <ul id="receitaItensLista" class="text-sm space-y-1"></ul>
+      </div>
     </section>
 
     <!-- CARDÁPIO -->
